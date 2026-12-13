@@ -1,0 +1,14 @@
+.DS_Store
+*.app
+*.zip
+*.dmg
+*.xcuserstate
+.build/
+DerivedData/
+*.log
+.env*
+*.local
+*.json
+*.jsonl
+*.sqlite*
+__pycache__/
