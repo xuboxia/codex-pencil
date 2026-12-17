@@ -17,6 +17,27 @@ struct BoardStore {
         root.appendingPathComponent(id.uuidString.lowercased()).appendingPathExtension("json")
     }
 
+    private func draft(_ chat: Chat) -> URL {
+        if chat.provider == .codex { return draft(chat.id) }
+        return root.appendingPathComponent("claude-" + chat.key + ".json")
+    }
+
+    var selectedClaude: UUID? {
+        guard let s = try? String(contentsOf: selection, encoding: .utf8), s.hasPrefix("claude:") else { return nil }
+        return UUID(uuidString: String(s.dropFirst(7)))
+    }
+    func select(_ chat: Chat) throws {
+        try save(Data(chat.destination.utf8), to: selection)
+    }
+    func save(_ page: Page, for chat: Chat) throws {
+        try save(JSONEncoder().encode(page), to: draft(chat))
+    }
+    func load(_ chat: Chat) throws -> Page {
+        let url = draft(chat)
+        guard FileManager.default.fileExists(atPath: url.path) else { return Page() }
+        return try JSONDecoder().decode(Page.self, from: Data(contentsOf: url))
+    }
+
     var selected: UUID? {
         guard let s = try? String(contentsOf: selection, encoding: .utf8) else { return nil }
         return UUID(uuidString: s)

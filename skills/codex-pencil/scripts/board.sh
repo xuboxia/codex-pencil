@@ -11,9 +11,18 @@ cmd="${1:-open}"
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 case "$cmd" in
-  open|install|build|doctor|check) ;;
-  *) fail "Usage: board.sh [open|install|build|doctor|check]" ;;
+  open|install|build|doctor|check|receive|finish) ;;
+  *) fail "Usage: board.sh [open|install|build|doctor|check|receive|finish]" ;;
 esac
+if [[ "$cmd" == receive || "$cmd" == finish ]]; then
+  uuid='^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$'
+  [[ "${2:-}" =~ $uuid ]] || fail "Use the current local Claude Code session UUID."
+  if [[ "$cmd" == receive ]]; then
+    [[ "$#" == 2 ]] || fail "Usage: board.sh receive SESSION_UUID"
+  else
+    [[ "$#" == 3 && "${3:-}" =~ $uuid ]] || fail "Usage: board.sh finish SESSION_UUID RECEIPT_UUID"
+  fi
+fi
 [[ "$(uname -s)" == Darwin ]] || fail "Codex Pencil needs a Mac with macOS 14 or later."
 version="$(sw_vers -productVersion)"
 [[ "${version%%.*}" -ge 14 ]] || fail "macOS 14 or later is required."
@@ -64,10 +73,21 @@ build_app() {
   echo "Built $dest"
 }
 
+if [[ "$cmd" == receive || "$cmd" == finish ]]; then
+  if [[ -e "$dest" ]]; then
+    installed="$(plutil -extract CFBundleShortVersionString raw "$dest/Contents/Info.plist")"
+    expected="$(plutil -extract CFBundleShortVersionString raw "$here/assets/Info.plist")"
+    [[ "$installed" == "$expected" ]] || fail "Save your work, quit Codex Pencil and run board.sh install from the new skill."
+  fi
+fi
 if [[ "$cmd" == build || "$cmd" == install || ! -x "$dest/Contents/MacOS/CodexPencil" ]]; then
-  build_app
+  if [[ "$cmd" == receive || "$cmd" == finish ]]; then build_app >&2; else build_app; fi
 fi
 case "$cmd" in
   open) open "$dest" ;;
+  receive)
+    open "$dest" --args --claude
+    exec "$dest/Contents/MacOS/CodexPencil" --receive "$2" ;;
+  finish) exec "$dest/Contents/MacOS/CodexPencil" --finish "$2" "$3" ;;
   doctor) "$dest/Contents/MacOS/CodexPencil" --doctor ;;
 esac

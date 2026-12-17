@@ -1,4 +1,4 @@
 interface:
   display_name: "Codex Pencil"
-  short_description: "Send handwritten work to a Codex chat from your iPad"
-  default_prompt: "Use $codex-pencil to set up the handwriting board on my Mac and let me choose the Codex conversation."
+  short_description: "Review iPad handwriting in Codex or local Claude Code"
+  default_prompt: "Use $codex-pencil to open the handwriting board on my Mac. Let me choose the destination and send my own draft."

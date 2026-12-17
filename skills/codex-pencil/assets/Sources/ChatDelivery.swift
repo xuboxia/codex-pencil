@@ -7,12 +7,15 @@ struct ChatDeliveryError: LocalizedError {
     init(_ message: String) { self.message = message }
 }
 
+enum Provider: String { case codex, claude }
+
 struct Chat: Equatable {
+    let provider: Provider
     let id: UUID
     let title: String
     let date: Date
     var key: String { id.uuidString.lowercased() }
-    var suffix: String { String(key.suffix(6)) }
+    var suffix: String { String(key.suffix(provider == .claude ? 8 : 6)) }
 
     init?(_ row: [String: Any]) {
         guard let raw = row["id"] as? String, let uuid = UUID(uuidString: raw),
@@ -20,11 +23,21 @@ struct Chat: Equatable {
               row["attachedToThreadId"] as? String == nil,
               row["ephemeral"] as? Bool != true,
               row["canAcceptDirectInput"] as? Bool != false else { return nil }
+        provider = .codex
         id = uuid
         let name = (row["name"] as? String ?? "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         title = name.isEmpty ? L("Untitled chat", "未命名对话") : String(name.prefix(160))
         date = Date(timeIntervalSince1970: row["updatedAt"] as? Double ?? 0)
     }
+
+    init(claude id: UUID, date: Date = Date()) {
+        provider = .claude
+        self.id = id
+        self.date = date
+        title = "Claude Code"
+    }
+
+    var destination: String { provider == .codex ? key : "claude:" + key }
 
     // Only parse a UUID or an exact desktop deep link. Never open arbitrary pasted URLs.
     static func parseID(_ raw: String) -> UUID? {
@@ -34,7 +47,7 @@ struct Chat: Equatable {
     }
 
     func submissionID(revision: UUID) -> String {
-        var bytes = Array(SHA256.hash(data: Data((key + "/" + revision.uuidString).utf8)).prefix(16))
+        var bytes = Array(SHA256.hash(data: Data((destination + "/" + revision.uuidString).utf8)).prefix(16))
         bytes[6] = (bytes[6] & 0x0f) | 0x80
         bytes[8] = (bytes[8] & 0x3f) | 0x80
         return bytes.withUnsafeBytes {
@@ -64,6 +77,7 @@ struct Desktop {
     }
 
     func open(_ chat: Chat, wake: Bool = false, completion: @escaping (Bool) -> Void) {
+        guard chat.provider == .codex else { completion(false); return }
         let path = wake ? "wake/" + chat.key : chat.key
         guard let url = URL(string: "codex://threads/\(path)") else { completion(false); return }
         let options = NSWorkspace.OpenConfiguration()
@@ -88,7 +102,7 @@ final class CodexClient {
         rpc = try QueueConnection(executable: executable)
         do {
             try rpc.write(["id": 1, "method": "initialize", "params": [
-                "clientInfo": ["name": "codex_pencil", "title": "Codex Pencil", "version": "1.0.0"],
+                "clientInfo": ["name": "codex_pencil", "title": "Codex Pencil", "version": "1.1.0"],
                 "capabilities": ["experimentalApi": true]
             ]])
             _ = try rpc.response(id: 1)
@@ -137,7 +151,7 @@ final class CodexClient {
 
     // Verify the exact chat *before* uploading anything. No automatic retries.
     func enqueue(_ pages: [Data], to chat: Chat, revision: UUID) throws {
-        guard !pages.isEmpty, pages.allSatisfy({ !$0.isEmpty }) else {
+        guard chat.provider == .codex, !pages.isEmpty, pages.allSatisfy({ !$0.isEmpty }) else {
             throw ChatDeliveryError(L("No ink to send.", "没有可发送的笔迹。"))
         }
         guard pages.reduce(0, { $0 + $1.count }) <= 24 * 1024 * 1024 else {

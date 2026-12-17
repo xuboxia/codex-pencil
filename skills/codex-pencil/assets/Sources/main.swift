@@ -1,6 +1,35 @@
 import AppKit
 
 signal(SIGPIPE, SIG_IGN)
+umask(0o077)
+let args = CommandLine.arguments
+if args.count >= 2 && ["--receive","--finish"].contains(args[1]) {
+    guard args.count == (args[1] == "--receive" ? 3 : 4),
+          let session = UUID(uuidString: args[2]) else {
+        print("Use an expanded Claude Code session UUID in the current local chat.")
+        exit(2)
+    }
+    let handoff = ClaudeHandoff(root: BoardStore.shared.root)
+    do {
+        if args[1] == "--receive" {
+            if let result = try handoff.receive(session) {
+                var json = try JSONEncoder().encode(result)
+                json.append(10)
+                FileHandle.standardOutput.write(json)
+            } else {
+                print(#"{"status":"timeout","files":[]}"#)
+            }
+        } else {
+            guard let id = UUID(uuidString: args[3]) else { exit(2) }
+            try handoff.finish(session, receipt: id)
+            print(#"{"status":"cleaned"}"#)
+        }
+    } catch {
+        print((error as? ChatDeliveryError)?.message ?? "Claude Code handoff unavailable. Check the local folder.")
+        exit(1)
+    }
+    exit(0)
+}
 if CommandLine.arguments.contains("--doctor") {
     do {
         let desktop = try Desktop.locate()

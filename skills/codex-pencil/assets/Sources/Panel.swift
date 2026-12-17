@@ -18,6 +18,11 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let writer = DispatchQueue(label: "codex-pencil.draft", qos: .utility)
     private var saveJob: DispatchWorkItem?
     private var picker: ChatPicker?
+    private var watcher: Timer?
+    private var inbox: ClaudeHandoff { ClaudeHandoff(root: store.root) }
+    private var listening = false
+    private let connectHint = L("Run /codex-pencil in this Claude Code chat to receive the next draft.",
+                                "请在这条 Claude Code 对话中运行 /codex-pencil，接收下一份手稿。")
     private var busy = false
     private var confirmingClear = false
     private var singleErase = false
@@ -34,6 +39,14 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.setFrameAutosaveName("CodexPencil")
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if CommandLine.arguments.contains("--claude") {
+            showPicker(warning: nil, provider: .claude)
+            return
+        }
+        if let saved = store.selectedClaude {
+            activate(Chat(claude: saved))
+            return
+        }
         guard let id = store.selected else { chooseChat(); return }
         busy = true
         status.stringValue = L("Checking saved chat…", "正在核对上次的对话…")
@@ -97,7 +110,7 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let tools = NSStackView(views: [pen, eraser, undo, up, down, clear, recover])
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
-        status.stringValue = L("Choose a local chat to start.", "先选择一条本机 Codex 对话。")
+        status.stringValue = L("Choose a local chat to start.", "先选择接收手稿的对话。")
         board.wantsLayer = true
         window.contentView = board
         for v in [route, tools, canvas, status] as [NSView] {
@@ -148,11 +161,11 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc func chooseChat() { showPicker(warning: nil) }
 
-    private func showPicker(warning: String?) {
+    private func showPicker(warning: String?, provider: Provider? = nil) {
         guard !busy, picker == nil else { return }
         board.resetInput()
         cancelClear()
-        let p = ChatPicker()
+        let p = ChatPicker(root: store.root, provider: provider ?? chat?.provider ?? .codex)
         picker = p
         refresh()
         p.show(on: window, warning: warning) { [weak self] selection in
@@ -170,19 +183,54 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         cancelClear()
         do {
             try flush()
-            let draft = try store.load(next.id)
-            try store.select(next.id)
+            let draft = try store.load(next)
+            try store.select(next)
             chat = next
             canvas.restore(draft)
             setTool(.pen)
+            watcher?.invalidate()
+            watcher = nil
+            listening = false
+            if next.provider == .claude {
+                updateReceiver(force: true)
+                watcher = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+                    self?.updateReceiver()
+                }
+            }
         } catch {
             status.stringValue = L("Can't switch. Check the local draft folder.", "无法切换，请检查本机草稿目录。")
         }
         refresh()
     }
 
+    func updateReceiver(force: Bool = false) {
+        guard let target = chat, target.provider == .claude, !busy else { return }
+        let active = inbox.waiting(target.id)
+        guard force || active != listening else { return }
+        listening = active
+        if !confirmingClear {
+            if canvas.page.isSent {
+                status.stringValue = L("The local receiver collected these pages. Check Claude Code for feedback.",
+                                       "本机接收器已取走手稿，请到 Claude Code 查看讲评。")
+            } else {
+                status.stringValue = active ?
+                    L("Claude Code is waiting. Tap Send when ready.", "Claude Code 正在等待，写完后点发送。") : connectHint
+            }
+        }
+        refresh()
+    }
     @objc private func openChat() {
         guard let chat else { return }
+        if chat.provider == .claude {
+            updateReceiver(force: true)
+            let help = NSAlert()
+            help.messageText = "Claude Code  ·  …" + chat.suffix
+            help.informativeText = L(
+                "In this local Claude Code conversation, run /codex-pencil. Verify the last 8 characters, then tap Send here. The receiver waits up to 8 minutes for one draft. Your ink stays on this Mac until you send it.",
+                "在这台 Mac 上的 Claude Code 对话里运行 /codex-pencil。核对会话编号末 8 位，再点发送。每次接收一份手稿，最多等 8 分钟，超时后草稿仍保存在本机。")
+            help.beginSheetModal(for: window)
+            return
+        }
         do {
             try Desktop.locate().open(chat) { [weak self] ok in
                 if !ok { self?.status.stringValue = L("Open the chat in Codex.", "请在 Codex 中打开对话。") }
@@ -196,20 +244,26 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         board.inputEnabled = enabled
         choose.isEnabled = !busy && picker == nil
         choose.title = chat == nil ? L("Choose chat…", "选择对话…") : L("Switch chat…", "切换对话…")
-        peek.isEnabled = enabled
+        peek.isEnabled = enabled && !busy
+        let isClaude = chat?.provider == .claude
+        peek.title = isClaude ? L("How to connect", "连接方法") : L("Open chat", "打开对话")
         title.stringValue = chat.map { $0.title + "  ·  …" + $0.suffix } ?? L("No chat selected", "尚未选择对话")
         title.toolTip = title.stringValue
         let count = canvas.writtenCount
         let name = chat.map { String($0.title.prefix(14)) } ?? ""
         if busy && chat != nil { submit.title = L("Sending…", "发送中…") }
         else if canvas.page.isSent {
-            submit.title = name.count <= 6 ? L("Queued for ", "已排队至 ") + name : L("Queued", "已排队")
+            submit.title = isClaude ? L("Collected", "已接收") : name.count <= 6 ? L("Queued for ", "已排队至 ") + name : L("Queued", "已排队")
         }
         else { submit.title = count > 1 ? L("Send \(count) pages", "发送 \(count) 页") : L("Send", "发送") }
         if enabled && !busy && !canvas.page.isSent && count <= 1 && name.count <= 6 {
             submit.title = L("Send to ", "发送到 ") + name
         }
-        submit.isEnabled = enabled && !busy && canvas.hasInk && !canvas.page.isSent
+        if isClaude && !listening && !busy && !canvas.page.isSent {
+            submit.title = L("Waiting for chat", "等待接收")
+            if !confirmingClear && status.stringValue == ready { status.stringValue = connectHint }
+        }
+        submit.isEnabled = enabled && !busy && canvas.hasInk && !canvas.page.isSent && (!isClaude || listening)
         pen.isEnabled = enabled
         up.isEnabled = enabled && canvas.canScrollUp
         down.isEnabled = enabled && canvas.canScrollDown
@@ -260,14 +314,14 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func persist() {
-        guard let id = chat?.id else { return }
+        guard let target = chat else { return }
         saveJob?.cancel()
         let page = canvas.page, store = self.store
         let job = DispatchWorkItem { [weak self] in
-            do { try store.save(page, for: id) }
+            do { try store.save(page, for: target) }
             catch {
                 DispatchQueue.main.async {
-                    if self?.chat?.id == id {
+                    if self?.chat?.destination == target.destination {
                         self?.status.stringValue = L("Draft could not be saved. Keep this window open.", "草稿无法保存，请保持窗口打开。")
                     }
                 }
@@ -277,17 +331,19 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         writer.asyncAfter(deadline: .now() + .milliseconds(180), execute: job)
     }
     func flush() throws {
-        guard let id = chat?.id else { return }
+        guard let target = chat else { return }
         saveJob?.cancel()
         saveJob = nil
         let page = canvas.page
-        try writer.sync { try store.save(page, for: id) }
+        try writer.sync { try store.save(page, for: target) }
     }
 
     @objc func send() {
         board.cancelContact()
         guard submit.isEnabled, let target = chat, !busy, picker == nil else { return }
         cancelClear()
+        if target.provider == .claude && !inbox.waiting(target.id) { updateReceiver(force: true); return }
+        let local = inbox
         let pages = canvas.writtenImages
         guard !pages.isEmpty else { return }
         let revision = canvas.page.revision
@@ -296,14 +352,18 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
         refresh()
         status.stringValue = L("Sending the current ink. You can keep writing.", "正在发送现有笔迹，可以继续写。")
         DispatchQueue.global(qos: .userInitiated).async {
-            let sent = Result { () throws -> Desktop in
-                let desktop = try Desktop.locate()
+            let sent = Result { () throws -> Desktop? in
                 let images = try pages.map { image -> Data in
                     guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
                         throw ChatDeliveryError(L("Could not render ink.", "无法生成手写图片。"))
                     }
                     return png
                 }
+                if target.provider == .claude {
+                    try local.send(images, to: target, revision: revision)
+                    return nil
+                }
+                let desktop = try Desktop.locate()
                 try CodexClient(executable: desktop.cli).enqueue(images, to: target, revision: revision)
                 return desktop
             }
@@ -313,11 +373,20 @@ final class Panel: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 case .success(let desktop):
                     let current = self.canvas.markSubmitted(revision: revision)
                     if current { self.persist() }
+                    guard let desktop else {
+                        self.listening = false
+                        self.status.stringValue = current ?
+                            L("Local receiver confirmed. Check Claude Code for the reply.", "本机已接收手稿。请到 Claude Code 查看回复。") :
+                            L("Previous draft collected. Run /codex-pencil for the new ink.", "已接收上一份手稿。新笔迹需再运行 /codex-pencil。")
+                        self.status.toolTip = self.status.stringValue
+                        self.refresh()
+                        return
+                    }
                     self.status.stringValue = current ?
                         L("Queued. Open the chat to see the response.", "已加入对话队列，请在 Codex 查看回复。") :
                         L("Previous ink queued. New changes have not been sent.", "上一版已排队，新笔迹尚未发送。")
                     desktop.open(target, wake: true) { ok in
-                        if !ok && self.chat?.id == target.id && self.canvas.page.revision == revision {
+                        if !ok && self.chat?.destination == target.destination && self.canvas.page.revision == revision {
                             self.status.stringValue = L("Queued. Open the chat in Codex.", "已排队，请手动打开对应对话。")
                         }
                     }

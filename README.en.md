@@ -8,7 +8,20 @@ Codex Pencil is a Mac app you move onto an iPad using [Sidecar](https://support.
 
 ## Install
 
-You'll need macOS 14 or later, a Mac and iPad that support Sidecar, a compatible Apple Pencil, and a signed-in Codex desktop app. The first build needs Apple's Swift command line tools. If missing, run `xcode-select --install` on the Mac. You don't need a separate API key.
+You'll need macOS 14 or later, a Mac and iPad that support Sidecar, a compatible Apple Pencil, and either the signed-in Codex desktop app or Claude Code running locally. The first build needs Apple's Swift command line tools. If missing, run `xcode-select --install` on the Mac. You don't need a separate API key.
+
+## Receive a draft in Claude Code
+
+1. [Download the ZIP](https://github.com/xuboxia/codex-pencil/releases/latest/download/codex-pencil.zip). Place the extracted folder at `~/.claude/skills/codex-pencil/` with `SKILL.md` directly inside. If you already have the board, save your work, quit and run `bash scripts/board.sh install` from the updated skill folder.
+2. In the [local Claude Code session](https://code.claude.com/docs/en/skills) with your question, type `/codex-pencil`. Allow the local build and receiver if prompted. Look for the last eight characters of the session ID.
+3. In the board, select Claude Code, match the suffix and click Use this chat. If the board was already open, click Switch chat first. Extend your display to the iPad, move the window over and tap Send when you finish writing.
+4. Each invocation waits up to eight minutes for one draft. Collected means the local receiver has the PNGs. Allow Claude Code to read them to get feedback. Run `/codex-pencil` again for another draft or after a timeout. You can keep writing while disconnected.
+
+<img src="docs/chat-picker.png" alt="Two synthetic Claude Code receivers identified by their last eight characters." width="525">
+
+Only sessions waiting for handwriting appear. Claude Code can run this skill without Codex installed. Claude in a browser cannot run the Mac receiver.
+
+## Receive a draft in Codex
 
 Paste this in Codex on your Mac.
 
@@ -18,16 +31,14 @@ Use $skill-installer to install https://github.com/xuboxia/codex-pencil/tree/mai
 
 If prompted, restart Codex and ask `$codex-pencil open the board`. For a manual install, unzip the release and put the folder containing `SKILL.md` at `~/.codex/skills/codex-pencil/`.
 
-## Choose a chat once
+### Choose a Codex chat
 
 1. Send a question in a local conversation in Codex. Empty threads might not appear yet.
 2. Search by title and choose **Use this chat**. Check the date and ID suffix if titles match. Search also accepts a local `codex://threads/…` link or the full thread ID.
 3. Use **Open chat** to verify. The app remembers your choice. **Switch chat** restores a separate local draft for each conversation. Selecting a chat sends nothing.
 4. Extend your Mac display to the iPad, move the window there, write, then tap **Send** with the Pencil or press Command-Return. Keep the chat open to see the response.
 
-<img src="docs/chat-picker.png" alt="The chat picker showing a synthetic local test conversation." width="525">
-
-The interface follows your system language (English or Chinese). Only active local Codex conversations visible to the current account are available. Web-only ChatGPT conversations, remote sessions and Claude are unsupported.
+The interface follows the system language (English or Chinese). The Codex tab shows local, unarchived conversations available to your current account. Remote chats and ChatGPT on the web are outside its scope.
 
 ## Using the board
 
@@ -37,6 +48,10 @@ The interface follows your system language (English or Chinese). Only active loc
 - **Pen stopped responding?** Lift it away from the iPad and try again or press Esc. The drawing surface and send button expect a Pencil. Use the Mac mouse for chat controls or **Reset pen**.
 
 ## Local data and compatibility
+
+Claude Code receives temporary PNGs under `~/Library/Application Support/Codex Pencil/Claude Code/`. The skill asks Claude to remove each successful transfer after reading it. If you interrupt the command or decline access, copies may remain there. Cleanup leaves the editable draft intact. Codex and Claude Code have separate drafts. The chosen service handles submitted pages under its own data settings.
+
+The tests use isolated local processes for delivery, session matching, multiple pages and disconnections. No live model requests are sent.
 
 Codex Pencil uses the desktop app's bundled [app-server](https://developers.openai.com/codex/app-server/) to list chats, verify your selection, and enqueue PNG images with a short request for feedback. There is no separate relay service. The selected ID and individual drafts live in `~/Library/Application Support/Codex Pencil/`. Use separate macOS accounts on shared computers.
 

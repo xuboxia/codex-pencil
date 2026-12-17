@@ -2,8 +2,12 @@ import AppKit
 
 /// The picker reads only list metadata. It never sends a turn or auto-selects a row.
 final class ChatPicker: NSObject, NSTableViewDelegate, NSTableViewDataSource {
-    let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 592, height: 450),
+    let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 592, height: 498),
                         styleMask: [.titled], backing: .buffered, defer: false)
+    private let targetApp = NSSegmentedControl(labels: ["Codex", "Claude Code"], trackingMode: .selectOne, target: nil, action: nil)
+    private var isClaude: Bool { targetApp.selectedSegment == 1 }
+    private let inbox: ClaudeHandoff
+    private var watcher: Timer?
     private let query = NSSearchField()
     private let results = NSTableView()
     private let note = NSTextField(wrappingLabelWithString: "")
@@ -22,9 +26,15 @@ final class ChatPicker: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         return f
     }()
 
-    override init() {
+    init(root: URL = BoardStore.shared.root, provider: Provider = .codex) {
+        inbox = ClaudeHandoff(root: root)
         super.init()
-        sheet.title = L("Choose a Codex chat", "选择 Codex 对话")
+        sheet.title = L("Choose a chat", "选择对话")
+        targetApp.selectedSegment = provider == .claude ? 1 : 0
+        targetApp.target = self
+        targetApp.action = #selector(changeApp)
+        targetApp.segmentStyle = .rounded
+        targetApp.setAccessibilityLabel(L("Destination app", "接收应用"))
         sheet.isReleasedWhenClosed = false
         let heading = NSTextField(labelWithString: L("Where should your handwriting go?", "你的笔迹要发到哪条对话？"))
         heading.font = .systemFont(ofSize: 20, weight: .semibold)
@@ -68,7 +78,7 @@ final class ChatPicker: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         note.maximumNumberOfLines = 2
         let spacer = NSView()
         let footer = NSStackView(views: [more, spacer, cancel, use])
-        let stack = NSStackView(views: [heading, row, scroll, note, footer])
+        let stack = NSStackView(views: [heading, targetApp, row, scroll, note, footer])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -89,7 +99,28 @@ final class ChatPicker: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         onPick = completion
         parent.beginSheet(sheet)
         sheet.makeFirstResponder(query)
+        configureApp()
         reload(term: "", warning: warning)
+    }
+
+    private func configureApp() {
+        query.placeholderString = isClaude ? L("Last 8 characters of the session ID", "会话编号末 8 位") :
+            L("Chat title, local chat link or ID", "输入标题、本机对话链接或 ID")
+        search.title = isClaude ? L("Refresh", "刷新") : L("Search", "搜索")
+        more.isHidden = isClaude
+        watcher?.invalidate()
+        if isClaude {
+            watcher = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                guard let self, self.onPick != nil, self.isClaude else { return }
+                let items = self.inbox.list(search: self.lastTerm)
+                if items != self.chats { self.reload(term: self.lastTerm) }
+            }
+        }
+    }
+    @objc private func changeApp() {
+        query.stringValue = ""
+        configureApp()
+        reload(term: "")
     }
 
     @objc private func findChats() { reload(term: query.stringValue) }
@@ -110,6 +141,16 @@ final class ChatPicker: NSObject, NSTableViewDelegate, NSTableViewDataSource {
         }
         use.isEnabled = false
         more.isEnabled = false
+        if isClaude {
+            chats = inbox.list(search: term)
+            results.reloadData()
+            note.stringValue = chats.isEmpty ?
+                L("Run /codex-pencil in the Claude Code chat on this Mac. Keep the receiver open. Waiting chats appear here.",
+                  "在这台 Mac 的 Claude Code 目标对话中运行 /codex-pencil。保持接收窗口打开，对话会在这里出现。") :
+                L("Match the final 8 characters shown in Claude Code. Only waiting sessions appear. Selecting sends nothing.",
+                  "核对 Claude Code 显示的会话编号末 8 位。这里只列出正在等待的对话。选中时不会发送。")
+            return
+        }
         note.stringValue = L("Reading local chats…", "正在读取本机对话…")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let result = Result {
@@ -170,12 +211,16 @@ final class ChatPicker: NSObject, NSTableViewDelegate, NSTableViewDataSource {
     }
     @objc private func pick() {
         guard chats.indices.contains(results.selectedRow) else { return }
-        finish(chats[results.selectedRow])
+        let target = chats[results.selectedRow]
+        if target.provider == .claude && !inbox.waiting(target.id) { reload(term: lastTerm); return }
+        finish(target)
     }
     @objc private func closePicker() { finish(nil) }
     private func finish(_ chat: Chat?) {
         let completion = onPick
         onPick = nil
+        watcher?.invalidate()
+        watcher = nil
         generation += 1
         sheet.sheetParent?.endSheet(sheet)
         completion?(chat)
